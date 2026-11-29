@@ -9,9 +9,9 @@ android {
     defaultConfig {
         applicationId "io.github.artifical0.fcmfix.coloros"
         minSdkVersion 29
-targetSdkVersion 36
-        versionCode 83
-        versionName "13.2-phk110"
+        targetSdkVersion 36
+        versionCode 84
+        versionName "13.3-phk110"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,6 +27,12 @@ targetSdkVersion 36
     }
     buildFeatures {
         compose true
+    }
+    bundle {
+        language {
+            // Both languages must remain available when changing the app locale offline.
+            enableSplit = false
+        }
     }
     sourceSets {
         // collect-report.sh is bundled for the in-app "export full report".
