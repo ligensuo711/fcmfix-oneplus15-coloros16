@@ -37,7 +37,12 @@ public class OplusProxyFix extends XposedModule {
             "com.android.server.am.BroadcastProxyAction";
     private static final String OPLUS_HANS_MANAGER =
             "com.android.server.am.OplusHansManager";
-    private static final long FCM_DELIVERY_WINDOW_MS = 60_000L;
+    /**
+     * fork(PHK110)：窗口改为上游的「20s 起 + 按需续期」，上限放宽到
+     * {@link com.kooritea.fcmfix.util.FcmDeliveryWindow#MAX_MS}（60s）。
+     */
+    private static final long FCM_DELIVERY_WINDOW_MS =
+            com.kooritea.fcmfix.util.FcmDeliveryWindow.INITIAL_MS;
 
     /**
      * ColorOS can unfreeze an FCM target, deliver the broadcast and freeze it again about
@@ -252,6 +257,11 @@ public class OplusProxyFix extends XposedModule {
     }
 
     public static void unfreeze(String target) {
+        unfreeze(target, com.kooritea.fcmfix.util.TargetUids.ALL_USERS);
+    }
+
+    /** Unfreezes the target in {@code userId}, or in every installed user when {@code userId < 0}. */
+    public static void unfreeze(String target, int userId) {
         Method method = sUnfreezeMethod;
         if (method == null) {
             return;
@@ -261,10 +271,14 @@ public class OplusProxyFix extends XposedModule {
             return;
         }
 
-        int uid = getTargetUidFromPackageName(target);
-        if (uid < 0) {
-            return;
+        int[] uids = resolveTargetUids(target, userId);
+        for (int uid : uids) {
+            unfreezeUid(method, receiver, target, uid);
         }
+    }
+
+    private static void unfreezeUid(Method method, Object receiver, String target, int uid) {
+        if (uid < 0) return;
 
         Object[] args = UnfreezeArguments.create(method.getParameterTypes(), uid);
         if (args == null) {
@@ -286,13 +300,38 @@ public class OplusProxyFix extends XposedModule {
     }
 
     public static void beginFcmDeliveryWindow(String target) {
-        int uid = getTargetUidFromPackageName(target);
-        if (uid < 0) return;
+        beginFcmDeliveryWindow(target, com.kooritea.fcmfix.util.TargetUids.ALL_USERS);
+    }
 
-        sFcmDeliveryWindows.begin(uid, SystemClock.elapsedRealtime(), FCM_DELIVERY_WINDOW_MS);
+    /**
+     * Opens the FCM delivery window for {@code target} in {@code userId}, or in every installed
+     * user when {@code userId < 0}. Using the broadcast's target user avoids waking a MultiApp
+     * clone when the primary user receives a push and vice versa.
+     */
+    public static void beginFcmDeliveryWindow(String target, int userId) {
+        int[] uids = resolveTargetUids(target, userId);
+        for (int uid : uids) {
+            beginFcmDeliveryWindowForUid(target, uid);
+        }
+    }
+
+    public static void beginFcmDeliveryWindowForUid(String target, int uid) {
+        if (target == null || uid < 0) return;
+
+        sFcmDeliveryWindows.begin(uid, SystemClock.elapsedRealtime());
         sFcmDeliveryPackages.put(uid, target);
         printLog("Oplus FCM delivery window: pkg=" + target + ", uid=" + uid
-                + ", duration=" + FCM_DELIVERY_WINDOW_MS + "ms", true);
+                + ", initial=" + FCM_DELIVERY_WINDOW_MS + "ms, max="
+                + com.kooritea.fcmfix.util.FcmDeliveryWindow.MAX_MS + "ms", true);
+    }
+
+    static void extendFcmDeliveryWindowIfActive(String target, int uid) {
+        if (uid < 0) return;
+        if (sFcmDeliveryWindows.extendIfActive(uid, SystemClock.elapsedRealtime())) {
+            printLog("Oplus FCM delivery window extended: pkg="
+                    + (target != null ? target : getFcmDeliveryPackage(uid))
+                    + ", uid=" + uid, true);
+        }
     }
 
     static boolean isInFcmDeliveryWindow(int uid) {

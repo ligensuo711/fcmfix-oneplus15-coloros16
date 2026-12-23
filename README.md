@@ -1,5 +1,7 @@
 # FCMFix ColorOS
 
+**简体中文** | [English](README_EN.md)
+
 修复**国行 ColorOS 16 / 17** 拦截 Google FCM 推送的 LSPosed 模块：应用被划掉或被系统停止后，仍能及时收到推送。
 需要 **Root + LSPosed**（libxposed API 100 及以上）。
 
@@ -14,8 +16,6 @@
 
 界面支持简体中文和 English，默认跟随系统；可在“设置 → 语言 / Language”中切换。
 Android 13 及以上也可以在系统的应用语言设置中切换。自查结果和时间线会使用所选语言，原始系统日志保留原文。
-
-English: the interface, self-check results and timeline are available in English. Open **Settings → Language** to choose English, 简体中文 or the system default. Android 13+ also supports the system app-language picker. Raw system logs are kept unchanged.
 
 不要同时启用两个 FCMFix。从旧包名 `com.fcmfix.coloros` 或 `com.kooritea.fcmfix.op15` 迁移时不能覆盖安装，请先停用并卸载旧版。
 

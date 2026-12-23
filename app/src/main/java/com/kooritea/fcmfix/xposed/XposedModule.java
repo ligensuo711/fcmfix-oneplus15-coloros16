@@ -36,6 +36,9 @@ public abstract class XposedModule {
     protected static final String MODULE_PACKAGE_NAME = "io.github.artifical0.fcmfix.coloros";
     protected static final String ACTION_UPDATE_CONFIG = MODULE_PACKAGE_NAME + ".update.config";
     private static final String ACTION_QUERY_STATUS = MODULE_PACKAGE_NAME + HookStatus.QUERY_ACTION_SUFFIX;
+    private static final String ACTION_RECONNECT_FCM = MODULE_PACKAGE_NAME + SelfCheck.ACTION_RECONNECT_SUFFIX;
+    private static final long MANUAL_RECONNECT_COOLDOWN_MS = 3_000L;
+    private static volatile long lastManualReconnectAt;
     private static String selfPackageName = "UNKNOWN";
 
     protected final ClassLoader classLoader;
@@ -217,6 +220,7 @@ public abstract class XposedModule {
             IntentFilter updateConfigIntentFilter = new IntentFilter();
             updateConfigIntentFilter.addAction(ACTION_UPDATE_CONFIG);
             updateConfigIntentFilter.addAction(ACTION_QUERY_STATUS);
+            updateConfigIntentFilter.addAction(ACTION_RECONNECT_FCM);
             if (Build.VERSION.SDK_INT >= 34) {
                 context.registerReceiver(new BroadcastReceiver() {
                     public void onReceive(Context context, Intent intent) {
@@ -231,6 +235,13 @@ public abstract class XposedModule {
                                 setResultExtras(addHookStatus(getResultExtras(true),
                                         intent.getBooleanExtra(HookStatus.EXTRA_LOGS, false)));
                             }
+                        } else if (ACTION_RECONNECT_FCM.equals(action) && isConfigSender(this)
+                                && "android".equals(getSelfPackageName())) {
+                            long now = SystemClock.elapsedRealtime();
+                            boolean sent = (lastManualReconnectAt == 0 || now - lastManualReconnectAt >= MANUAL_RECONNECT_COOLDOWN_MS)
+                                    && OplusGoogleServiceFix.requestGmsReconnect("manual");
+                            if (sent) lastManualReconnectAt = now;
+                            if (isOrderedBroadcast()) setResultCode(sent ? 1 : 0);
                         }
                     }
                 }, updateConfigIntentFilter, Context.RECEIVER_EXPORTED);
@@ -363,6 +374,7 @@ public abstract class XposedModule {
                 if (index >= 0) {
                     int callerUid = (Integer) param.args[index];
                     String methodName = method.getName();
+                    int targetUid = -1;
                     // Validate the actual callee too, not only the Intent destination.
                     if ("isAppClassifyRestricted".equals(methodName)) {
                         if (!target.equals(param.args[1])) return false;
@@ -371,6 +383,7 @@ public abstract class XposedModule {
                         Object info = XposedHelpers.getObjectField(param.args[serviceIndex], "appInfo");
                         if (!(info instanceof android.content.pm.ApplicationInfo)
                                 || !target.equals(((android.content.pm.ApplicationInfo) info).packageName)) return false;
+                        targetUid = ((android.content.pm.ApplicationInfo) info).uid;
                     }
                     boolean gms = isGmsUid(callerUid);
                     String[] packages = context.getPackageManager().getPackagesForUid(callerUid);
@@ -379,7 +392,12 @@ public abstract class XposedModule {
                     boolean gcmBind = "isAllowStartFromBindService".equals(methodName)
                             && "bsgcm".equals(param.args[5]);
                     boolean trusted = FcmTrust.allowsService(intent.getAction(), gms, selfInWindow, gcmBind);
-                    if (trusted && gms) OplusProxyFix.beginFcmDeliveryWindow(target);
+                    if (trusted && gms) {
+                        if (targetUid >= 0) OplusProxyFix.beginFcmDeliveryWindowForUid(target, targetUid);
+                        else OplusProxyFix.beginFcmDeliveryWindow(target);
+                    } else if (trusted && selfInWindow) {
+                        OplusProxyFix.extendFcmDeliveryWindowIfActive(target, callerUid);
+                    }
                     if (!trusted) logOnce("FCM rejected: untrusted service sender uid=" + callerUid
                             + ", target=" + target + ", method=" + methodName);
                     return trusted;

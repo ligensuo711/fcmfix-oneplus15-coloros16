@@ -9,6 +9,8 @@ import java.util.List;
  */
 public final class SelfCheck {
     public static final String EXTRA_CHECK = "selfCheck";
+    /** Authenticated broadcast from the module app asking system_server to send GCM_RECONNECT. */
+    public static final String ACTION_RECONNECT_SUFFIX = ".reconnect.fcm";
 
     public static final String KEY_CONFIG_LOADED = "check.configLoaded";
     public static final String KEY_MANUAL_COUNT = "check.manualCount";
@@ -47,22 +49,26 @@ public final class SelfCheck {
     public static final String EVENT_FCM_RESTORED = "FCM 恢复连接";
     public static final String EVENT_FCM_DOWN = "FCM 断线";
     public static final String EVENT_FCM_STALL = "FCM 无响应";
+    public static final String EVENT_FCM_UNOBSERVABLE = "FCM 连接无法识别";
     public static final String EVENT_NETWORK = "网络";
     public static final String EVENT_SCREEN_ON = "亮屏";
     public static final String EVENT_SCREEN_OFF = "熄屏";
     public static final String EVENT_DOZE_ENTER = "进入深度 Doze";
     public static final String EVENT_DOZE_EXIT = "退出深度 Doze";
 
-    public enum EventKind { FCM_UP, FCM_RECONNECT, FCM_DOWN, NETWORK, SCREEN, DOZE, PUSH, OTHER }
+    public enum EventKind { FCM_UP, FCM_RECONNECT, FCM_DOWN, FCM_INFO, NETWORK, SCREEN, DOZE, PUSH, OTHER }
 
     public static final int FCM_NONE = 0;
     public static final int FCM_CONNECTING = 1;
     public static final int FCM_CONNECTED = 2;
+    public static final int FCM_UNOBSERVABLE = 3;
     public static final String APP_PREFIX = "check.app.";
 
     public static final String APP_AUTO = "auto";
     public static final String APP_NOTIFY = "notify";
     public static final String APP_BLOCKED_CHANNELS = "blockedChannels";
+    public static final String APP_CLONE_NOTIFY = "cloneNotify";
+    public static final String APP_CLONE_BLOCKED_CHANNELS = "cloneBlockedChannels";
     public static final String APP_BUCKET = "bucket";
     public static final String APP_STOPPED = "stopped";
     public static final String APP_RUNNING = "running";
@@ -124,6 +130,11 @@ public final class SelfCheck {
         return CHINESE.appNotify(notify, blockedChannels, auto);
     }
 
+    /** Clone (MultiApp / secondary user) notification status, or null when no clone is installed. */
+    public static Verdict cloneNotify(int notify, int blockedChannels, boolean auto) {
+        return CHINESE.cloneNotify(notify, blockedChannels, auto);
+    }
+
     public static String duration(long millis) {
         return CHINESE.duration(millis);
     }
@@ -151,6 +162,7 @@ public final class SelfCheck {
         if (text.startsWith(EVENT_FCM_UP) || text.startsWith(EVENT_FCM_RESTORED)) return EventKind.FCM_UP;
         if (text.startsWith(EVENT_FCM_RECONNECT)) return EventKind.FCM_RECONNECT;
         if (text.startsWith(EVENT_FCM_DOWN) || text.startsWith(EVENT_FCM_STALL)) return EventKind.FCM_DOWN;
+        if (text.startsWith(EVENT_FCM_UNOBSERVABLE)) return EventKind.FCM_INFO;
         if (text.startsWith(EVENT_NETWORK)) return EventKind.NETWORK;
         if (text.startsWith(EVENT_SCREEN_ON) || text.startsWith(EVENT_SCREEN_OFF)) return EventKind.SCREEN;
         if (text.startsWith(EVENT_DOZE_ENTER) || text.startsWith(EVENT_DOZE_EXIT)) return EventKind.DOZE;
@@ -274,6 +286,23 @@ public final class SelfCheck {
             return new Verdict(Level.OK, t("通知已开启", "Notifications on"), null);
         }
 
+        public Verdict cloneNotify(int notify, int blockedChannels, boolean auto) {
+            if (notify < 0) return null;
+            if (notify == 0 && auto) {
+                return new Verdict(Level.INFO, t("分身通知已关闭", "Clone notifications off"),
+                        t("自动放行的应用，需要分身推送时在系统设置中打开分身通知", "This app is allowed automatically. Enable notifications for the clone in system settings if needed."));
+            }
+            if (notify == 0) {
+                return new Verdict(Level.FAIL, t("分身通知已关闭", "Clone notifications off"),
+                        t("在系统设置中打开该应用分身的通知", "Enable notifications for the cloned app in system settings."));
+            }
+            if (blockedChannels > 0) {
+                return new Verdict(Level.WARN, t("分身 ", "Clone: ") + blockedChannels + t(" 个通知类别已关闭", " notification channels off"),
+                        t("这些类别里的分身消息不会弹出，可在分身的通知设置中检查", "Clone messages in these channels will not appear. Check the clone's notification settings."));
+            }
+            return new Verdict(Level.OK, t("分身通知已开启", "Clone notifications on"), null);
+        }
+
         public String duration(long millis) {
             long minutes = Math.max(0, millis) / 60_000;
             if (minutes < 1) return t("不到 1 分钟", "less than 1 min");
@@ -299,6 +328,16 @@ public final class SelfCheck {
                         : t("已持续 ", "Connected for ") + duration(now - since);
                 return new Verdict(Level.OK, t("已连接 ", "Connected to ") + remote + "\n" + age + "\n" + history, null);
             }
+            if (state == FCM_UNOBSERVABLE) {
+                String reason = remote != null
+                        ? t("检测到 GMS 本机回环连接 ", "GMS has a local loopback connection to ") + remote
+                        : t("近期仍有推送到达", "pushes were still received recently");
+                return new Verdict(Level.INFO,
+                        t("无法通过系统框架识别 FCM 连接（", "Cannot identify FCM connection from system framework (")
+                                + reason + t("）", ")") + "\n" + history,
+                        t("改写目标地址的透明代理（如 cgroup eBPF）或经代理走 443 端口时，系统框架无法识别原始连接；不影响推送，请以 FCM Diagnostics 和实际推送为准",
+                                "Transparent proxies that rewrite the destination (such as cgroup eBPF) or proxied port 443 connections hide the original endpoint from the system framework. Delivery is unaffected; verify with FCM Diagnostics and actual pushes."));
+            }
             String down = lastSeen > 0 ? t("，已断线约 ", "; disconnected for about ") + duration(now - lastSeen) : "";
             if (state == FCM_CONNECTING) {
                 return new Verdict(Level.WARN, t("正在连接 ", "Connecting to ") + remote + t("，尚未成功", "; not connected yet") + down + "\n" + history,
@@ -307,7 +346,7 @@ public final class SelfCheck {
             if (state == FCM_NONE) {
                 return new Verdict(Level.WARN, t("GMS 当前没有连接 FCM 服务器（5228–5230 端口，或 443 端口的 mtalk.google.com）", "GMS has no detected FCM connection (ports 5228–5230, or mtalk.google.com on port 443)")
                         + down + "\n" + history,
-                        t("刚亮屏或刚切换网络时可能正在重连，稍后再查；一直如此通常是网络问题。经代理走 443 端口时可能识别不到，以实际收到推送为准", "GMS may be reconnecting after wake-up or a network change. Check again shortly. A persistent failure usually indicates a network issue. Connections through a proxy on port 443 may not be detected; check actual push delivery."));
+                        t("刚亮屏或刚切换网络时可能正在重连，稍后再查；一直如此通常是网络问题。经代理走 443 端口，或使用改写目标地址的透明代理（如 cgroup eBPF）时可能识别不到，以 FCM Diagnostics 和实际推送为准", "GMS may be reconnecting after wake-up or a network change. Check again shortly. A persistent failure usually indicates a network issue. Proxied port 443 connections or transparent proxies that rewrite the destination (such as cgroup eBPF) may not be detected; check FCM Diagnostics and actual push delivery."));
             }
             return new Verdict(Level.UNKNOWN, t("无法检测", "Cannot detect"), null);
         }

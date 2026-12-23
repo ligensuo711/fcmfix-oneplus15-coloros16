@@ -112,6 +112,11 @@ report() {
     sockets=$(ss -tnie state established state syn-sent \
       '( dport = :5228 or dport = :5229 or dport = :5230 or dport = :443 )' | grep -A1 "uid:$gms_uid ")
     if [ -n "$sockets" ]; then echo "$sockets" | head -n 40; else echo "GMS 没有到 5228-5230 / 443 的连接"; fi
+    loopback=$(ss -tnie state established '( dst 127.0.0.0/8 or dst ::1 )' | grep -A1 "uid:$gms_uid ")
+    if [ -n "$loopback" ]; then
+      echo "-- GMS 本机回环连接（cgroup eBPF 等改写目标地址的透明代理会出现在这里）"
+      echo "$loopback" | head -n 20
+    fi
   else
     echo "-- 没有 ss，/proc/net/tcp*（端口 146C-146E 即 5228-5230）"
     cat /proc/net/tcp /proc/net/tcp6 | awk -v u="$gms_uid" '$8 == u && $3 ~ /:146[CDE]$/'
@@ -119,6 +124,9 @@ report() {
   echo "-- 网络（GMS 使用的 netId 见 FCM Diagnostics 的 GcmNetwork{…}）"
   dumpsys connectivity | grep -E "Active default network|^ *NetworkAgentInfo\{" | cut -c1-240 | head -n 12
   dumpsys netpolicy | grep -E "UID=$gms_uid " | head -n 5
+  echo "-- Android 原生 eBPF / 防火墙（BpfNetMaps / network_management）"
+  dumpsys connectivity | grep -E "BpfNetMaps|mConfigurationMap|mUidOwnerMap|BACKGROUND|OEM_DENY|(^|[^0-9])$gms_uid([^0-9]|$)" | head -n 40
+  dumpsys network_management | grep -E "Firewall|chain|(^|[^0-9])$gms_uid([^0-9]|$)" | head -n 30
   # A local proxy's TUN (Clash/Surfing use 198.18.0.0/15) can hold GMS's socket open after the
   # proxy stops or its upstream dies; the socket's local address above then shows 198.18.x.
   echo "-- TUN 接口（本机代理）"
